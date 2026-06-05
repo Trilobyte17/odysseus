@@ -665,6 +665,12 @@ app.include_router(setup_backup_routes(memory_manager, preset_manager, skills_ma
 from routes.font_routes import setup_font_routes
 app.include_router(setup_font_routes())
 
+# Dashboard panels (Hermes, OpenClaw, or any other web dashboard).
+# Always registered — the routes themselves are no-ops when the
+# feature is disabled (ODYSSEUS_DASHBOARDS_ENABLED is unset/false).
+from routes.dashboard_routes import setup_dashboard_routes
+app.include_router(setup_dashboard_routes())
+
 
 # MCP (Model Context Protocol)
 from src.mcp_manager import McpManager
@@ -849,6 +855,29 @@ async def _startup_event():
     global upload_cleanup_task
     logger.info("Application starting up...")
     webhook_manager.set_loop(asyncio.get_running_loop())
+    # Optionally start the bundled OpenClaw (or any dashboard) TCP proxy
+    # — a tiny threaded forwarder that strips X-Frame-Options and rewrites
+    # CSP frame-ancestors on the response. The proxy lives on its own
+    # daemon thread; failures are logged but never block startup.
+    try:
+        from src import dashboards as _dashboards
+        cfg = _dashboards.proxy_startup_config()
+        if cfg is not None:
+            bind_host, bind_port, up_host, up_port = cfg
+            proxy = _dashboards.OpenClawProxy(
+                bind_host=bind_host,
+                bind_port=bind_port,
+                upstream_host=up_host,
+                upstream_port=up_port,
+            )
+            proxy.start()
+            app.state.dashboard_proxy = proxy
+            logger.info(
+                "Dashboard proxy listening on %s:%d -> %s:%d",
+                bind_host, bind_port, up_host, up_port,
+            )
+    except Exception as _e:
+        logger.warning("Dashboard proxy failed to start: %s", _e)
     # Wipe any leftover incognito sessions from previous process — they're
     # ephemeral by design and must not survive a restart.
     try:
@@ -1087,6 +1116,14 @@ async def _shutdown_event():
             await upload_cleanup_task
         except asyncio.CancelledError:
             pass
+    # Stop the bundled dashboard proxy if it was started.
+    proxy = getattr(app.state, "dashboard_proxy", None)
+    if proxy is not None:
+        try:
+            proxy.stop()
+        except Exception as _e:
+            logger.warning("Dashboard proxy shutdown error: %s", _e)
+        app.state.dashboard_proxy = None
     # Stop task scheduler (no-op if it never started under the gate)
     try:
         await task_scheduler.stop()

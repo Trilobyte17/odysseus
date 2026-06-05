@@ -29329,6 +29329,145 @@ body.doc-find-active mark.doc-find-mark.current {
 /* Notes panel — body-level flex sibling of chat-container */
 body.notes-view .chat-container { flex: 1; min-width: 0; }
 
+/* ── Hermes ── */
+/* Hermes dashboard panel — same body-level flex sibling pattern as Notes,
+   but on desktop it REPLACES the chat (no side-by-side split) so the
+   dashboard has the full main area to work with. The chat is hidden while
+   `body.hermes-view` is set; the panel grows to fill the freed space. */
+.hermes-pane {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border-left: 1px solid var(--border);
+  height: 100%;
+  overflow: hidden;
+  /* Slide in from the right + fade in. Mirror on close. */
+  animation: hermes-pane-enter 200ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+.hermes-pane.closing {
+  animation: hermes-pane-exit 160ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+.hermes-pane-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+  user-select: none;
+}
+.hermes-pane-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg);
+  opacity: 0.85;
+  margin: 0;
+}
+.hermes-pane-title svg { opacity: 0.6; }
+.hermes-pane-status {
+  font-size: 10px;
+  opacity: 0.5;
+  margin-left: 4px;
+}
+.hermes-pane-status.error { color: var(--accent-error, #e5484d); opacity: 0.9; }
+.hermes-pane-actions { display: inline-flex; gap: 4px; margin-left: auto; }
+.hermes-pane-btn {
+  background: none;
+  border: 1px solid transparent;
+  color: inherit;
+  opacity: 0.6;
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.hermes-pane-btn:hover { opacity: 1; background: var(--bg, transparent); border-color: var(--border); }
+.hermes-pane-frame {
+  flex: 1 1 auto;
+  width: 100%;
+  border: 0;
+  background: var(--bg);
+  /* Hide iframe until it loads to avoid a flash of empty chrome. */
+  visibility: hidden;
+}
+.hermes-pane-frame.loaded { visibility: visible; }
+
+/* Chat hides while the Hermes panel is open. The panel grows to fill the
+   freed space (its own flex:1 above). This is the user's preferred mode:
+   "click Hermes → only Hermes in the right panel." */
+body.hermes-view .chat-container { display: none; }
+/* Hide things that only make sense in the chat view. */
+body.hermes-view .chat-top-bar,
+body.hermes-view .chat-input-bar,
+body.hermes-view .chat-history { display: none !important; }
+body.hermes-view #welcome-screen { display: none !important; }
+
+/* When the user has the sidebar on the right, mirror the panel to the LEFT
+   side of the chat so they don't collide. */
+body:has(.sidebar.right-side).hermes-view .hermes-pane {
+  order: -1;
+  border-left: none;
+  border-right: 1px solid var(--border);
+  animation-name: hermes-pane-enter-left;
+}
+
+/* On narrow viewports the panel takes the full screen, like notes does. */
+@media (max-width: 768px) {
+  .hermes-pane {
+    border-left: none;
+  }
+}
+
+@keyframes hermes-pane-enter {
+  from { transform: translateX(8px); opacity: 0; }
+  to   { transform: translateX(0);   opacity: 1; }
+}
+@keyframes hermes-pane-enter-left {
+  from { transform: translateX(-8px); opacity: 0; }
+  to   { transform: translateX(0);    opacity: 1; }
+}
+@keyframes hermes-pane-exit {
+  from { transform: translateX(0);   opacity: 1; }
+  to   { transform: translateX(8px); opacity: 0; }
+}
+
+/* Active state for the trigger button while the panel is open. */
+.list-item#tool-hermes-btn.active,
+.icon-rail-btn#rail-hermes.active {
+  background: var(--accent-soft, rgba(99, 102, 241, 0.12));
+  color: var(--accent);
+}
+.list-item#tool-hermes-btn.active svg,
+.icon-rail-btn#rail-hermes.active svg { opacity: 0.9; }
+
+/* Per-panel active states for the OpenClaw menu item. The shared body class
+   `.hermes-view` is the legacy hook the CSS uses to hide the chat; we
+   toggle `.openclaw-view` alongside it for parity. */
+body.openclaw-view .chat-container { display: none; }
+body.openclaw-view .chat-top-bar,
+body.openclaw-view .chat-input-bar,
+body.openclaw-view .chat-history { display: none !important; }
+body.openclaw-view #welcome-screen { display: none !important; }
+.list-item#tool-openclaw-btn.active,
+.icon-rail-btn#rail-openclaw.active {
+  background: var(--accent-soft, rgba(99, 102, 241, 0.12));
+  color: var(--accent);
+}
+.list-item#tool-openclaw-btn.active svg,
+.icon-rail-btn#rail-openclaw.active svg { opacity: 0.9; }
+/* The OpenClaw pane is itself a flex sibling with flex:1, so it
+   fills the freed space automatically — same as the Hermes pane. */
+
 /* Mobile: notes panel takes over full screen */
 @media (max-width: 768px) {
   body.notes-view .notes-pane {

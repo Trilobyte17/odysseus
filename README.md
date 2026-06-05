@@ -23,6 +23,7 @@ A self-hosted AI workspace -- meant to be the self-hosted version of the UI expe
   - **Calendar** -- Local-first calendar with CalDAV sync to Radicale / Nextcloud / Apple / Fastmail.<br>　<sub>CalDAV pull · .ics import/export · per-calendar colors · agent-aware</sub>
   - **Works on mobile** -- looks and runs great on your phone, not just desktop.<br>　<sub>responsive · installable (PWA) · touch gestures</sub>
   - **Extras** -- more to explore, happy if you give it a go!<br>　<sub>image editor · theme editor · file uploads (vision + PDF) · web search · presets · sessions · 2FA</sub>
+  - **Dashboard panels** -- pin any web dashboard (Hermes, OpenClaw, Grafana, n8n, ...) as a right-docked iframe inside Odysseus. Server-driven config, no rebuild needed.<br>　<sub>opt-in via env vars · bundled OpenClaw proxy strips X-Frame-Options · legacy HERMES_/OPENCLAW_ vars still work</sub>
 
 ## Demo
 A full, hover-to-play tour lives on the landing page (`docs/index.html`).
@@ -42,6 +43,78 @@ A full, hover-to-play tour lives on the landing page (`docs/index.html`).
 ![Notes & Tasks](docs/notes.gif)
 
 </details>
+
+## Dashboard panels
+
+Pin any web dashboard (Hermes, OpenClaw, Grafana, n8n, ...) as a
+right-docked iframe inside Odysseus. The chat column hides while a
+panel is open, the dashboard gets the full main area, and a
+"Pop out" link in the panel header falls back to a new tab if
+embedding is blocked.
+
+Off by default. To enable, set the relevant env vars in `.env` and
+restart:
+
+```bash
+# Master switch
+ODYSSEUS_DASHBOARDS_ENABLED=true
+
+# Which panels to expose (default: hermes,openclaw)
+ODYSSEUS_DASHBOARDS=hermes,openclaw
+
+# Per-panel label + URL — these are the IDs that appear in the
+# `ODYSSEUS_DASHBOARDS` list above.
+ODYSSEUS_DASHBOARDS_HERMES_LABEL=Hermes
+ODYSSEUS_DASHBOARDS_HERMES_URL=http://127.0.0.1:9119/
+
+ODYSSEUS_DASHBOARDS_OPENCLAW_LABEL=OpenClaw
+ODYSSEUS_DASHBOARDS_OPENCLAW_URL=http://127.0.0.1:18790/
+```
+
+The menu items appear under **Tools** in the sidebar with matching
+icon-rail buttons. Click to open, click again (or press
+<kbd>Esc</kbd>) to close.
+
+### Embedding OpenClaw (or any service that sends `X-Frame-Options: DENY`)
+
+OpenClaw's gateway refuses to be embedded by sending
+`X-Frame-Options: DENY` and a `Content-Security-Policy` with
+`frame-ancestors 'none'`. Two ways to work around it:
+
+1. **Bundled Python proxy** — set
+   `ODYSSEUS_DASHBOARDS_OPENCLAW_PROXY_ENABLED=true` to start a
+   tiny threaded TCP proxy in the Odysseus process. It listens on
+   `127.0.0.1:18790` by default, forwards to the real gateway on
+   `127.0.0.1:18789`, and rewrites the response headers so the
+   dashboard becomes embeddable. WebSocket upgrades pass through
+   transparently. Override the bind port / upstream with
+   `ODYSSEUS_DASHBOARDS_OPENCLAW_PROXY_PORT` and
+   `ODYSSEUS_DASHBOARDS_OPENCLAW_UPSTREAM`.
+2. **External reverse proxy** — point
+   `ODYSSEUS_DASHBOARDS_OPENCLAW_URL` at your own nginx / Caddy /
+   Traefik that does the same header stripping.
+
+### Backward compatibility
+
+Older deployments set `HERMES_DASHBOARD_URL` and `OPENCLAW_PANEL_URL`
+directly. Those env vars are still honoured as fallbacks — if you
+don't set the new `ODYSSEUS_DASHBOARDS_<ID>_URL` vars, the legacy
+values (or the safe loopback defaults) are used. This means existing
+setups keep working without changes.
+
+### Adding a third panel
+
+Just append its ID to `ODYSSEUS_DASHBOARDS` and set the URL/label
+vars. Example for Grafana:
+
+```bash
+ODYSSEUS_DASHBOARDS=hermes,openclaw,grafana
+ODYSSEUS_DASHBOARDS_GRAFANA_LABEL=Grafana
+ODYSSEUS_DASHBOARDS_GRAFANA_URL=http://127.0.0.1:3000/
+```
+
+No code changes, no rebuild, no restart of anything other than
+Odysseus itself.
 
 ## Quick Start
 
@@ -367,6 +440,7 @@ Common internal-only ports from the default docs/compose setup:
 | `8100` | ChromaDB host port for manual/compose access |
 | `11434` | Ollama |
 | `8000-8020` | Common local model/provider APIs |
+| `18790` | Optional bundled dashboard proxy (OpenClaw etc.) — bound to 127.0.0.1 only when `ODYSSEUS_DASHBOARDS_OPENCLAW_PROXY_ENABLED=true` |
 
 ## Contributing
 Help is welcome. The best entry points are fresh-install testing, provider setup

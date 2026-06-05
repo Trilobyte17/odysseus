@@ -16,6 +16,30 @@ from starlette.responses import Response
 INTERNAL_TOOL_TOKEN = os.environ.get("ODYSSEUS_INTERNAL_TOKEN") or secrets.token_hex(32)
 INTERNAL_TOOL_HEADER = "X-Odysseus-Internal-Token"
 
+# Dashboard panel integration is delegated to src/dashboards.py, which
+# is the single source of truth for which origins to allow in
+# `frame-src`. Keeping the import lazy so importing this middleware
+# is cheap (it runs on every request).
+#
+# The legacy `HERMES_DASHBOARD_URL` / `OPENCLAW_PANEL_URL` env vars
+# (and their hardcoded Tailscale-IP defaults) are honoured as
+# fallbacks inside src/dashboards.py. New users should set
+# `ODYSSEUS_DASHBOARDS_ENABLED=true` plus per-panel URL/label vars
+# — see src/dashboards.py for the full schema.
+
+
+def _frame_origins() -> list:
+    """Origins (scheme://host[:port]) that should be allowed in
+    `frame-src`. Empty list when the dashboard feature is disabled
+    or no panels are configured. Malformed URLs are silently dropped.
+    """
+    try:
+        from src.dashboards import frame_origins
+        return frame_origins()
+    except Exception:
+        # Never let the CSP builder break a response.
+        return []
+
 
 def require_admin(request: Request):
     """Raise 403 if the current user isn't an admin.
@@ -87,6 +111,16 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             # Migrating to nonce-only requires templating the HTML files +
             # auditing every JS-set style attribute. Since inline styles
             # don't execute script, the residual risk is visual-only.
+            #
+            # frame-src: include every dashboard panel origin so the
+            # right-docked iframe panel in static/js/init.js can embed
+            # them. URLs are read from env (see src/dashboards.py for
+            # the full schema) with safe loopback defaults. Malformed
+            # env values are silently dropped to avoid breaking the
+            # page; `_frame_origins()` never returns an empty CSP
+            # token.
+            extra_origins = _frame_origins()
+            frame_src = "'self'" + (" " + " ".join(extra_origins) if extra_origins else "")
             response.headers["Content-Security-Policy"] = (
                 "default-src 'self'; "
                 f"script-src 'self' 'nonce-{nonce}' https://cdn.jsdelivr.net; "
@@ -95,7 +129,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
                 "img-src 'self' data: blob:; "
                 "media-src 'self' blob:; "
                 "connect-src 'self'; "
-                "frame-src 'self'; "
+                f"frame-src {frame_src}; "
                 "frame-ancestors 'none'"
             )
         return response

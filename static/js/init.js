@@ -3,6 +3,18 @@
 
 import Storage from './storage.js';
 
+// RIGHT_PANELS — Right-docked iframe panels for external dashboards.
+// Populated at runtime from GET /api/dashboards/config (see
+// routes/dashboard_routes.py + src/dashboards.py). The front-end
+// never hardcodes panel IDs, labels, or URLs — those are entirely
+// driven by env vars on the server. To add a panel, set
+// `ODYSSEUS_DASHBOARDS_ENABLED=true` and append the panel ID to
+// `ODYSSEUS_DASHBOARDS` (default: "hermes,openclaw"); the server
+// picks up the label and URL from `ODYSSEUS_DASHBOARDS_<ID>_LABEL`
+// and `ODYSSEUS_DASHBOARDS_<ID>_URL` (or the legacy HERMES_/
+// OPENCLAW_ env vars).
+let RIGHT_PANELS = {};
+
 function clearFreshComposerRestore() {
   const msgInput = document.getElementById('message');
   if (!msgInput) return;
@@ -402,4 +414,289 @@ window.addEventListener('pageshow', clearFreshComposerRestore);
   if (document.readyState === 'complete') release();
   else window.addEventListener('load', release);
   setTimeout(release, 1200);  // hard fallback — never leave the splash hidden
-})();
+  })();
+
+  /* ---- Right-docked iframe panel factory (Hermes, OpenClaw, ...) ----
+     A single handler opens/closes any panel registered in RIGHT_PANELS.
+     Mirrors the body.notes-view / .notes-pane pattern: the chat hides
+     (body.<key>-view), the pane fills the freed main area as a flex
+     sibling, and the trigger button gets an .active class. Only one
+     panel may be open at a time; opening a new one closes the current
+     one (same behaviour as Notes/Cookbook for the modalManager). The
+     panel can be closed with the × button, the "Pop out" button, the
+     Escape key, or by clicking the trigger again. */
+  const _openPanel = (function () {
+    const _SVGS = {
+      refresh: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>',
+      open:    '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>',
+      close:   '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
+    };
+
+    function makeBtn(label, title, svg, onClick) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'hermes-pane-btn';
+      b.title = title;
+      b.setAttribute('aria-label', title);
+      b.innerHTML = svg + '<span>' + label + '</span>';
+      b.addEventListener('click', (e) => { e.stopPropagation(); onClick(); });
+      return b;
+    }
+
+    // Build the panel DOM for a given key. Returns the pane element.
+    function buildPanel(key, cfg) {
+      const pane = document.createElement('aside');
+      pane.id = key + '-pane';
+      pane.className = 'hermes-pane ' + key + '-pane';  // shared + per-key hooks
+      pane.setAttribute('role', 'complementary');
+      pane.setAttribute('aria-label', cfg.title + ' (' + cfg.host + ')');
+
+      const header = document.createElement('div');
+      header.className = 'hermes-pane-header';
+
+      const title = document.createElement('h4');
+      title.className = 'hermes-pane-title';
+      title.innerHTML = cfg.icon + '<span>' + cfg.title + '</span>';
+
+      const status = document.createElement('span');
+      status.className = 'hermes-pane-status';
+      status.textContent = 'loading…';
+
+      const actions = document.createElement('div');
+      actions.className = 'hermes-pane-actions';
+      actions.appendChild(makeBtn('Refresh', 'Reload the panel', _SVGS.refresh, () => {
+        const f = pane.querySelector('iframe');
+        if (f) { status.textContent = 'reloading…'; status.classList.remove('error'); f.src = cfg.url; }
+      }));
+      actions.appendChild(makeBtn('Pop out', 'Open in a new tab instead', _SVGS.open, () => {
+        window.open(cfg.url, '_blank', 'noopener,noreferrer');
+      }));
+      actions.appendChild(makeBtn('', 'Close panel', _SVGS.close, () => close(key)));
+
+      header.appendChild(title);
+      header.appendChild(status);
+      header.appendChild(actions);
+      pane.appendChild(header);
+
+      const frame = document.createElement('iframe');
+      frame.className = 'hermes-pane-frame';
+      frame.src = cfg.url;
+      frame.title = cfg.title;
+      frame.setAttribute('referrerpolicy', 'no-referrer');
+      frame.addEventListener('load', () => {
+        frame.classList.add('loaded');
+        status.textContent = '';
+      });
+      frame.addEventListener('error', () => {
+        status.textContent = 'Could not reach ' + cfg.host + ' at ' + cfg.url;
+        status.classList.add('error');
+      });
+      pane.appendChild(frame);
+
+      // 12s safety net: if the iframe never fires `load` (blocked,
+      // offline, wrong URL), the user gets a visible hint instead of
+      // silent blank chrome.
+      setTimeout(() => {
+        if (!frame.classList.contains('loaded') && document.getElementById(pane.id) === pane) {
+          status.textContent = 'still loading — check ' + cfg.url;
+          status.classList.remove('error');  // not necessarily an error
+        }
+      }, 12000);
+
+      return pane;
+    }
+
+    function open(key) {
+      if (!(key in RIGHT_PANELS)) {
+        console.warn('[right-panel] unknown key:', key);
+        return;
+      }
+      // Close any other panel first — only one right panel at a time.
+      const existing = document.querySelector('.hermes-pane');
+      if (existing) {
+        // The class lives on the open pane — figure out which key it is.
+        const existingKey = existing.id.replace(/-pane$/, '');
+        if (existingKey === key) { close(key); return; }  // toggle
+        close(existingKey);
+      }
+      const cfg = RIGHT_PANELS[key];
+      const pane = buildPanel(key, cfg);
+      document.body.appendChild(pane);
+      document.body.classList.add(key + '-view');
+      document.body.classList.add('hermes-view');  // legacy hook used by CSS
+      document.getElementById('tool-' + key + '-btn')?.classList.add('active');
+      document.getElementById('rail-' + key)?.classList.add('active');
+    }
+
+    function close(key) {
+      // If no key given, find the currently-open one.
+      if (!key) {
+        const open = document.querySelector('.hermes-pane');
+        if (!open) return;
+        key = open.id.replace(/-pane$/, '');
+      }
+      const pane = document.getElementById(key + '-pane');
+      if (!pane) return;
+      pane.classList.add('closing');
+      const remove = () => {
+        pane.remove();
+        document.body.classList.remove(key + '-view');
+        document.body.classList.remove('hermes-view');
+        document.getElementById('tool-' + key + '-btn')?.classList.remove('active');
+        document.getElementById('rail-' + key)?.classList.remove('active');
+      };
+      pane.addEventListener('animationend', remove, { once: true });
+      setTimeout(remove, 250);  // failsafe (reduced-motion, etc.)
+    }
+
+    // Wire up trigger buttons for every registered panel. The buttons
+    // are injected by bootstrapDashboards() below (or, for any panel
+    // whose <button> already exists in static/index.html, the same
+    // hook works). Idempotent: re-running it on a re-render is safe.
+    function wireTriggers() {
+      Object.keys(RIGHT_PANELS).forEach((key) => {
+        const sidebarBtn = document.getElementById('tool-' + key + '-btn');
+        if (sidebarBtn && !sidebarBtn.__pd_wired) {
+          sidebarBtn.__pd_wired = true;
+          sidebarBtn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); open(key); });
+          sidebarBtn.setAttribute('role', 'button');
+          sidebarBtn.setAttribute('aria-pressed', 'false');
+          sidebarBtn.setAttribute('aria-expanded', 'false');
+        }
+        const railBtn = document.getElementById('rail-' + key);
+        if (railBtn && !railBtn.__pd_wired) {
+          railBtn.__pd_wired = true;
+          railBtn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); open(key); });
+          railBtn.setAttribute('aria-pressed', 'false');
+          railBtn.setAttribute('aria-expanded', 'false');
+        }
+      });
+    }
+    wireTriggers();
+
+    // Escape closes whichever panel is open. body.notes-view / .hermes-view
+    // check is cheap insurance against double-close when other modals also
+    // bind Escape.
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      const openPane = document.querySelector('.hermes-pane');
+      if (!openPane) return;
+      if (document.body.classList.contains('hermes-view')) close();
+    });
+
+    return { open, close };
+  })();
+
+  // Expose for the console / scripts. The legacy aliases keep any prior
+  // callers working.
+  window.openHermesDashboard = () => _openPanel.open('hermes');
+  window.closeHermesPanel = () => _openPanel.close('hermes');
+  window.openOpenclawPanel  = () => _openPanel.open('openclaw');
+  window.closeOpenclawPanel = () => _openPanel.close('openclaw');
+  window._rightPanel = _openPanel;
+
+  // ---------- Bootstrap: fetch dashboard config + inject menu HTML ----------
+  //
+  // Replaces the previous hardcoded RIGHT_PANELS registry. The server is
+  // the single source of truth for which panels exist, their labels, and
+  // their URLs. When ODYSSEUS_DASHBOARDS_ENABLED is false, the server
+  // returns an empty list and nothing changes in the DOM.
+  //
+  // Two HTTP calls:
+  //   GET /api/dashboards/config      → { enabled, panels: [{id,label,url,icon}, ...] }
+  //   GET /api/dashboards/menu-html   → HTML fragment for the mount points
+  //
+  // We do them in parallel and tolerate either failing (e.g. server
+  // pre-feature, dev mode without auth). The factory above is
+  // already wired up against the (initially empty) RIGHT_PANELS
+  // object, so the moment we assign into it, the open/close
+  // functions start working for the new keys.
+  (async function bootstrapDashboards() {
+    let cfg = { enabled: false, panels: [] };
+    try {
+      const [cfgRes, menuRes] = await Promise.all([
+        fetch('/api/dashboards/config', { credentials: 'same-origin' })
+          .then((r) => (r.ok ? r.json() : cfg))
+          .catch(() => cfg),
+        fetch('/api/dashboards/menu-html', { credentials: 'same-origin' })
+          .then((r) => (r.ok ? r.text() : ''))
+          .catch(() => ''),
+      ]);
+      cfg = cfgRes || cfg;
+      const html = menuRes || '';
+      if (!cfg.enabled || !cfg.panels || !cfg.panels.length) return;
+
+      // Populate the panel registry the factory reads from. We must
+      // replace the object reference (not mutate it) since the
+      // factory captured the const binding when it ran above.
+      const next = {};
+      for (const p of cfg.panels) {
+        next[p.id] = {
+          url: p.url,
+          title: p.label + ' Dashboard',
+          icon: p.icon || '',
+          host: p.label,
+        };
+      }
+      RIGHT_PANELS = next;
+
+      // Inject the menu HTML fragment into the mount points
+      // declared in static/index.html. We split on the marker
+      // comments so sidebar items land in the sidebar mount and
+      // rail buttons land in the rail mount. For now both come back
+      // as one blob from the server; the server returns sidebar
+      // items first followed by a blank line then rail buttons.
+      // The simplest split is by element id since the server
+      // emits them in document order.
+      const sidebarMount = document.getElementById('dashboard-panels-sidebar-mount');
+      const railMount = document.getElementById('dashboard-panels-rail-mount');
+      if (sidebarMount || railMount) {
+        // Build a temp container, parse the fragment, then place
+        // children by their id prefix.
+        const tmp = document.createElement('div');
+        tmp.innerHTML = html;
+        const sidebarFrag = document.createDocumentFragment();
+        const railFrag = document.createDocumentFragment();
+        Array.from(tmp.children).forEach((el) => {
+          if (el.id && el.id.startsWith('rail-')) {
+            railFrag.appendChild(el);
+          } else {
+            sidebarFrag.appendChild(el);
+          }
+        });
+        if (sidebarMount) sidebarMount.appendChild(sidebarFrag);
+        if (railMount) railMount.appendChild(railFrag);
+      }
+
+      // Now that the buttons are in the DOM, wire up their click
+      // handlers via the factory's helper. The factory's
+      // `wireTriggers()` function is closure-private; we re-execute
+      // the same wiring logic here against the freshly-rendered
+      // buttons. (No need to expose the closure function.)
+      Object.keys(RIGHT_PANELS).forEach((key) => {
+        const sidebarBtn = document.getElementById('tool-' + key + '-btn');
+        if (sidebarBtn && !sidebarBtn.__pd_wired) {
+          sidebarBtn.__pd_wired = true;
+          sidebarBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            _openPanel.open(key);
+          });
+        }
+        const railBtn = document.getElementById('rail-' + key);
+        if (railBtn && !railBtn.__pd_wired) {
+          railBtn.__pd_wired = true;
+          railBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            _openPanel.open(key);
+          });
+        }
+      });
+    } catch (err) {
+      console.warn('[dashboards] bootstrap failed:', err);
+    }
+  })();
+
+
+
